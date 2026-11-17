@@ -704,6 +704,10 @@ SENSOR_OP_SECTION const _Sensor_Adpt_ gc2053_cmd =
 	. mclk = 12000000,
 	.p_fun_adapt = {NULL,NULL,NULL},
     .sensor_isp = (_Sensor_ISP_Init *)&gc2053_isp_init,
+    /* 25fps: 帧长 0x0546 = 1350 行 (与 init table 中 0x41/0x42 一致).
+     * 初始化后由 mipi_csi 强制回写并回读校验, 防止接触不良导致寄存器未生效. */
+    .frame_len_reg = 0x41,
+    .frame_len_val = 0x0546,
 };
 
 const _Sensor_Ident_ gc2053_init =

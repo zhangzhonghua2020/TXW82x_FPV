@@ -451,7 +451,10 @@ __weak void mipi_sensor_reset(void) {
         gpio_set_val(pdn, 0);
         os_sleep_ms(2);
         gpio_set_val(pdn, 1);
-        os_sleep_ms(2);
+        /* 电源恢复后 sensor 内部上电/复位需要时间, 2ms 往往不够: 太早发起 I2C
+         * 访问会 NACK, 读回 0xFF, 表现为偶发识别不到摄像头 (日志 SID: ff,...).
+         * 这里放宽到 12ms, 与 H63S 分支保持一致. */
+        os_sleep_ms(12);
 #endif
     }
 
@@ -516,21 +519,36 @@ __weak void mipi2_sensor_reset(void) {
 *******************************************************************************/
 static _Sensor_Adpt_ *sensorAutoCheck(uint8_t devid, uint8 *init_buf) {
     uint8          i;
+    uint8          attempt;
     _Sensor_Adpt_ *devSensor_Struct = NULL;
-    for (i = 0; devSensorInitTable[ i ] != NULL; i++) {
-        mipi_sensor_reset();
 
-        // if(sensor2CheckId(devid,&gc1084_init2,&gc1084_cmd2)>=0)
-        if (sensor2CheckId(devid, devSensorInitTable[ i ], devSensorOPTable[ i ]) >= 0) {
-            os_printf("id =%x num:%d \n", devSensorInitTable[ i ]->id, i);
-            // devSensorInit2 = (_Sensor_Ident_ *)&gc1084_init2;
-            devSensorInit2 = (_Sensor_Ident_ *)devSensorInitTable[ i ];
-            // #if CMOS_AUTO_LOAD
-            //			devSensor_Struct =
-            //sensor_adpt_load(devSensorInit->id,devSensorInit->w_cmd,devSensorInit->r_cmd,init_buf); #else
-            devSensor_Struct = (_Sensor_Adpt_ *)devSensorOPTable[ i ];
-            // #endif
-            break;
+    /* 冷启动时 sensor 偶发不响应 I2C (读回 0xFF), 只探测一轮会直接判定"无摄像头",
+     * 上层因此不初始化 VPP/H264, 设备黑屏. 这里最多探测 3 轮, 每轮重新复位,
+     * 给上电时序留余量; 3 轮都失败才认为确实没有摄像头. */
+    for (attempt = 0; (attempt < 3) && (devSensor_Struct == NULL); attempt++) {
+        for (i = 0; devSensorInitTable[ i ] != NULL; i++) {
+            mipi_sensor_reset();
+
+            // if(sensor2CheckId(devid,&gc1084_init2,&gc1084_cmd2)>=0)
+            if (sensor2CheckId(devid, devSensorInitTable[ i ], devSensorOPTable[ i ]) >= 0) {
+                os_printf("id =%x num:%d \n", devSensorInitTable[ i ]->id, i);
+                // devSensorInit2 = (_Sensor_Ident_ *)&gc1084_init2;
+                devSensorInit2 = (_Sensor_Ident_ *)devSensorInitTable[ i ];
+                // #if CMOS_AUTO_LOAD
+                //			devSensor_Struct =
+                //sensor_adpt_load(devSensorInit->id,devSensorInit->w_cmd,devSensorInit->r_cmd,init_buf); #else
+                devSensor_Struct = (_Sensor_Adpt_ *)devSensorOPTable[ i ];
+                // #endif
+                break;
+            }
+        }
+        if (devSensor_Struct == NULL) {
+            if (attempt + 1 < 3) {
+                os_printf("sensor auto check failed(%d/3), retry after 20ms\r\n", attempt + 1);
+                os_sleep_ms(20);
+            } else {
+                os_printf("sensor auto check failed(3/3), give up\r\n");
+            }
         }
     }
     if (devSensor_Struct == NULL) {
@@ -896,6 +914,98 @@ int mipi_csi_sensor_init(_Sensor_Adpt_ *p_sensor_cmd, uint8_t mipi_csi_iic) {
     }
     return 0;
 }
+/*******************************************************************************
+ * 初始化后校验:
+ * 摄像头排线/连接器接触不良时, 探测阶段 ID 可能读得到, 但整张 init table 的
+ * 寄存器写入会部分失败 —— 例如 GC2053 的帧长 0x41/0x42 没写进去, sensor 就会
+ * 跑在默认帧长(约 14fps), 表现为"能出图但 fps 只有正常值的一半".
+ * 这里初始化后强制重写帧长并回读校验, 失败则重试整段初始化.
+ *******************************************************************************/
+static int sensor_reg_read8(uint8_t devid, uint8_t addr_num, uint16_t reg, uint8_t *val) {
+    uint8_t  tb[ 8 ];
+    uint32_t tmo = 100;
+
+    tb[ 0 ] = addr_num;
+    tb[ 1 ] = 1;
+    tb[ 2 ] = u8SensorwriteID2 >> 1;
+    if (addr_num == 2) {
+        tb[ 3 ] = reg >> 8;
+        tb[ 4 ] = reg & 0xff;
+    } else {
+        tb[ 3 ] = reg & 0xff;
+    }
+    tb[ 3 + addr_num ] = 0;
+
+    wake_up_iic_queue(devid, tb, 0, 0, (uint8_t *) NULL);
+    while (iic_devid_finish(devid) != 1) {
+        os_sleep_ms(1);
+        if (--tmo == 0) {
+            return -1;
+        }
+    }
+    if (val) {
+        *val = tb[ 3 + addr_num ];
+    }
+    return 0;
+}
+
+static int sensor_reg_write8(uint8_t devid, uint8_t addr_num, uint16_t reg, uint8_t val) {
+    uint8_t  tb[ 8 ];
+    uint32_t tmo = 100;
+
+    tb[ 0 ] = addr_num;
+    tb[ 1 ] = 1;
+    tb[ 2 ] = u8SensorwriteID2 >> 1;
+    if (addr_num == 2) {
+        tb[ 3 ] = reg >> 8;
+        tb[ 4 ] = reg & 0xff;
+        tb[ 5 ] = val;
+    } else {
+        tb[ 3 ] = reg & 0xff;
+        tb[ 4 ] = val;
+    }
+
+    wake_up_iic_queue(devid, tb, 0, 1, (uint8_t *) NULL);
+    while (iic_devid_finish(devid) != 1) {
+        os_sleep_ms(1);
+        if (--tmo == 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int sensor_post_init_verify(uint8_t devid, const _Sensor_Ident_ *ident, _Sensor_Adpt_ *cmd) {
+    uint8_t hi = 0, lo = 0;
+    uint16_t frame_len;
+
+    if (!cmd->frame_len_reg || !cmd->frame_len_val) {
+        return 0;   /* 该 sensor 未配置帧长校验 */
+    }
+
+    /* 强制重写帧长(高字节寄存器在前, 低字节在 reg+1) */
+    if (sensor_reg_write8(devid, ident->addr_num, cmd->frame_len_reg, (uint8_t) (cmd->frame_len_val >> 8)) ||
+        sensor_reg_write8(devid, ident->addr_num, cmd->frame_len_reg + 1, (uint8_t) (cmd->frame_len_val & 0xff))) {
+        os_printf(KERN_ERR "sensor post-init: i2c write timeout\r\n");
+        return -1;
+    }
+    os_sleep_ms(5);
+
+    /* 回读校验 */
+    if (sensor_reg_read8(devid, ident->addr_num, cmd->frame_len_reg, &hi) ||
+        sensor_reg_read8(devid, ident->addr_num, cmd->frame_len_reg + 1, &lo)) {
+        os_printf(KERN_ERR "sensor post-init: i2c read timeout\r\n");
+        return -1;
+    }
+    frame_len = ((uint16_t) hi << 8) | lo;
+    if (frame_len != cmd->frame_len_val) {
+        os_printf(KERN_ERR "sensor post-init: frame_len=%04x expect %04x (camera link?)\r\n",
+                  frame_len, cmd->frame_len_val);
+        return -1;
+    }
+    os_printf(KERN_INFO "sensor post-init: frame_len=%04x ok\r\n", frame_len);
+    return 0;
+}
 /***************************************
  * mclk:设置mclk的频率,单位是MHz
  *
@@ -984,7 +1094,22 @@ int mipi_csi_hardware_config(uint32_t csi_dev_id, uint8_t init_en, uint8_t no_us
         os_printf("mclk:%dMHz\r\n", p_sensor_cmd->mclk);
         os_printf("init:%x u8Addrbytnum2:%d,u8Databytnum2:%d\r\n", (uint32)p_sensor_cmd->init, u8Addrbytnum2,
                   u8Databytnum2);
-        mipi_csi_sensor_init(p_sensor_cmd, mipi_csi0_iic);
+        {
+            int verify_retry;
+            mipi_csi_sensor_init(p_sensor_cmd, mipi_csi0_iic);
+            /* 初始化后帧长校验, 失败则重试整段初始化 (摄像头接触不良时寄存器写入可能失败) */
+            for (verify_retry = 0; verify_retry < 3; verify_retry++) {
+                if (sensor_post_init_verify(mipi_csi0_iic, devSensorInit2, p_sensor_cmd) == 0) {
+                    break;
+                }
+                os_printf(KERN_ERR "sensor init verify failed(%d/3), re-init\r\n", verify_retry + 1);
+                mipi_csi_sensor_init(p_sensor_cmd, mipi_csi0_iic);
+                os_sleep_ms(10);
+            }
+            if (verify_retry >= 3) {
+                os_printf(KERN_ERR "sensor post-init verify FAILED, camera link may be bad (fps will be low)\r\n");
+            }
+        }
     }
 
     if (csi_dev_id == HG_MIPI1_CSI_DEVID && !g_mipi_csi_priv.mipi_csi1_en) {

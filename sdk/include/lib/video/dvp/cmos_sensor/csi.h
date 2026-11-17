@@ -105,6 +105,12 @@ typedef struct {
 	P_Fun_Adapt p_fun_adapt;
 	P_XC7016_Fun p_xc7016_adapt;
     _Sensor_ISP_Init *sensor_isp;
+
+    /* 初始化后帧长校验 (防止摄像头接触不良导致初始化寄存器写失败, sensor 跑默认低帧率):
+     * frame_len_reg = 帧长高字节寄存器地址 (低字节在 reg+1, 连续两字节), 0 = 不校验
+     * frame_len_val = 目标帧长 (行数) */
+    uint16_t frame_len_reg;
+    uint16_t frame_len_val;
 } _Sensor_Adpt_;
 
 typedef struct

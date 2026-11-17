@@ -1285,6 +1285,39 @@ void event_report_demo(void*arg)
 
          /*探鸽SDK内部psram使用情况, 仅调试用*/
             Tg_memory_usage(0);
+
+            /* 摄像头链路健康监控: VPP 输入帧率明显低于正常值(1080p 约 25fps)时告警.
+             * 典型故障: 排线/连接器接触不良 -> sensor 初始化寄存器部分写失败 ->
+             * sensor 跑默认帧长(约 14fps) -> 双码流交替后 APP 只剩 ~7fps. */
+            {
+                extern uint8_t  get_vpp_w_h(uint16_t *w, uint16_t *h);
+                extern volatile uint32_t g_vpp_frame_cnt;
+                static uint32_t last_vpp_cnt = 0, last_health_ms = 0;
+                static uint8_t  low_fps_cnt = 0;
+                uint32_t now_ms  = os_jiffies();
+                uint32_t vpp_cnt = g_vpp_frame_cnt;
+                uint16_t vpp_w = 0, vpp_h = 0;
+
+                get_vpp_w_h(&vpp_w, &vpp_h);
+                if (last_health_ms && vpp_w && vpp_h) {
+                    uint32_t ms = now_ms - last_health_ms;
+                    if (ms) {
+                        uint32_t vpp_fps = (vpp_cnt - last_vpp_cnt) * 1000 / ms;
+                        if (vpp_fps < 18) {
+                            if (++low_fps_cnt >= 3) {
+                                low_fps_cnt = 0;
+                                _os_printf("[health] camera input fps low: vpp=%u, check camera FPC/connector\r\n", vpp_fps);
+                            }
+                        } else {
+                            low_fps_cnt = 0;
+                        }
+                    }
+                } else {
+                    low_fps_cnt = 0;
+                }
+                last_vpp_cnt   = vpp_cnt;
+                last_health_ms = now_ms;
+            }
         }
 
         //移动侦测事件抓图上报

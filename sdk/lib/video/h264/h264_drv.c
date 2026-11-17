@@ -840,7 +840,7 @@ void h264_rc_tune_eof(struct h264_device*p_h264,struct h264_cfg_t *enc_cfg, stru
     rc_ctl->p_qp = hw_cal_qp;
   }
 
-  if(enc_cfg->rc_effort == 2) {
+  if(enc_cfg->rc_effort == 2 && enc_ctl->frm_mblines) {   //frm_mblines 为 0 时不计算, 避免除零
     rdata   = h264_get_enc_frame_rdcost(p_h264);
     rc_ctl->frm_rdcost = (rdata * enc_cfg->rc_grp + (enc_ctl->frm_mblines >> 1)) / ((uint32)enc_ctl->frm_mblines);
   }
@@ -1177,7 +1177,10 @@ void h264_get_intr_status(struct h264_device *p_h264,struct h264_cfg_t *enc_cfg,
     //rate control info
     rdata = h264_get_rate_ctl(p_h264);
     rdata = rdata >> 16;
-    enc_ctl->hw_cal_qp = (rdata + (enc_ctl->frm_mblines >> 1)) / (enc_ctl->frm_mblines);
+    /* 尺寸为 0 时 frm_mblines 为 0, 不能做除法 (见 h264_rc_cal 的注释) */
+    if(enc_ctl->frm_mblines) {
+      enc_ctl->hw_cal_qp = (rdata + (enc_ctl->frm_mblines >> 1)) / (enc_ctl->frm_mblines);
+    }
   }
 }
 
@@ -1200,6 +1203,12 @@ uint32 h264_rc_cal(struct h264_cfg_t *enc_cfg, struct h264_ctl_t *enc_ctl, struc
 
 	uint32 grp_byte      ;   //target byte number of a RC MB line group
 	uint32 frm_byte      ;   //target byte number of a frame
+
+	/* 防御: 尺寸异常时 frm_mblines/frm_gop 可能为 0, 下面的除法会触发 CPU
+	 * 除零异常. 正常流程已在 h264_enc() 拦截 0 尺寸, 这里再兜一层. */
+	if(enc_ctl->frm_mblines == 0 || enc_cfg->frm_gop <= 1) {
+		return 0;
+	}
 
 	if(enc_ctl->frm_type == 2) {  //I frame, first Intra frame in a GOP
 	    rc_ctl->gop_remain_frame = enc_cfg->frm_gop;
@@ -2152,6 +2161,21 @@ int h264_enc(uint32_t drv1_from,uint32_t drv1_w,uint32_t drv1_h,uint32_t drv2_fr
 
 	struct h264_device *h264_dev;
 	h264_dev = (struct h264_device *)dev_get(HG_H264_DEVID);
+
+	/* 帧尺寸为 0 时直接拒绝初始化编码器.
+	 * sensor 未识别时 vpp_cfg() 不会执行, drv1_w/drv1_h 保持 0; 继续往下走会在
+	 * 第一帧 h264_rc_cal() 里以 frm_mblines(=0) 为除数, 触发 CPU 除零异常
+	 * (Exception NO.3), trap 里 mcu_reset() 导致设备无限重启.
+	 * 返回非 0 后调用方 (video_app_h264_msi.c) 会销毁 msi 并放弃本次编码. */
+	if(drv1_w == 0 || drv1_h == 0) {
+		static uint8_t size_err_once = 0;
+		if(!size_err_once) {
+			size_err_once = 1;
+			_os_printf(KERN_ERR "h264_enc: invalid frame size %ux%u, encoder not started\r\n",
+			           (unsigned int)drv1_w, (unsigned int)drv1_h);
+		}
+		return 1;
+	}
 
 	_os_printf("%s  %d  drv2_w:%d\r\n",__func__,__LINE__,drv2_w);
 

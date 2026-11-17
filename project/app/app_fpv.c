@@ -179,6 +179,24 @@ __init static void fpv_app_init(void)
     // 独立的文件保存msi(独立线程,后续可以所有的fb需要保存都发到这个msi去执行)
     extern struct msi *file_msi_init(const char *msi_name);
     file_msi_init(R_FILE_MSI);
+
+#if VPP_EN
+    /* sensor 未识别时 hardware_init() 里的 vpp_cfg() 会失败, vpp 尺寸保持 0x0.
+     * 此时若继续初始化 H264/录像, 第一帧会在 h264_rc_cal() 里以 0 为除数,
+     * 触发 CPU 除零异常 (Exception NO.3) 并重启, 形成无限重启.
+     * 这里直接跳过视频流水线: 设备仍可联网/连云, 只是不出流. */
+    {
+        extern uint8_t get_vpp_w_h(uint16_t *w, uint16_t *h);
+        uint16_t       vpp_w = 0, vpp_h = 0;
+        if (get_vpp_w_h(&vpp_w, &vpp_h) || vpp_w == 0 || vpp_h == 0)
+        {
+            os_printf(KERN_ERR "fpv_app_init: no valid sensor, vpp=%dx%d, skip video pipeline\r\n",
+                      vpp_w, vpp_h);
+            return;
+        }
+    }
+#endif
+
 #ifndef FORCE_SCALE_TO_H264
 #if defined(__TXW826__)
 #if H264_EN == 1

@@ -105,6 +105,9 @@ uint8_t          *vpp_data2_psram_buf     = NULL;
 volatile uint8_t *psram_ptr               = NULL;
 volatile uint8_t *psram_user_ptr          = NULL;
 
+/* 摄像头链路健康监控: VPP 实际完成帧数, demo.c 定时采样判断输入帧率是否异常 */
+volatile uint32_t g_vpp_frame_cnt         = 0;
+
 uint8             *yuvbuf         = NULL;
 uint8             *vpp_encode_ipf = NULL;
 struct video_cfg_t video_msg;
@@ -932,6 +935,8 @@ void vpp_frame_done(uint32 irq, uint32 dev, uint32 param)
     uint32_t        loc;
     uint16_t        buf1w = 0, buf1h = 0;
     uint8_t        *ptr_cache;
+    extern volatile uint32_t g_vpp_frame_cnt;   /* 摄像头链路健康监控计数 */
+    g_vpp_frame_cnt++;
 //    _os_printf(KERN_DEBUG "F");
     static time_t      last_time_val = 0;
     struct vpp_device *p_vpp         = (struct vpp_device *) dev;
