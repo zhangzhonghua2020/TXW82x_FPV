@@ -30,6 +30,9 @@ int tg_ble_netcfg_init(const char* uuid);
  * 在 events.c 的 sys_event_hdl() 里调用 (仿 sys_event_hdl_dhcp)。 */
 void tg_ble_netcfg_event(uint32 event_id, uint32 data, uint32 priv);
 
+/* 主动关闭 BLE 配网 (有线配网成功时不会触发 WiFi 连接事件, 需要显式关闭) */
+void tg_ble_netcfg_stop(void);
+
 #ifdef __cplusplus
 }
 #endif

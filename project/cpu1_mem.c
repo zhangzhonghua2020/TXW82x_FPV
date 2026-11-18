@@ -42,9 +42,21 @@ void *cpu1_RXBUF_heap()
     {
         cpu1_mem_info_msg = os_malloc(sizeof(struct cpu1_mem_info));
     }
+#if defined(TXW82X)
+    /* git-feedback#43 厂家提供: TXW82X 且 RXBUF <=14KB 时使用 0x20068000 起的
+     * SRAM2 预留区(utilities/gcc_csky.ld REGION DATA2/TEXT2, 本工程未放置任何段;
+     * 末尾 0x2006B900~0x2006BA00 256B 为 CoreSetting, CoreSetting 实际基址
+     * 0x2006BF00), 不占系统堆; 超过 14KB 或非 TXW82X 退回 os_malloc 动态分配。 */
+    if (CONFIG_CORE_RXBUF_SIZE <= 14 * 1024)
+    {
+        cpu1_mem_info_msg->rxbuf_heap = (void *)0x20068000;
+        cpu1_mem_info_msg->rxbuf_heap_size = 14 * 1024;
+        return cpu1_mem_info_msg->rxbuf_heap;
+    }
+#endif
     cpu1_mem_info_msg->rxbuf_heap = os_malloc(CONFIG_CORE_RXBUF_SIZE);
     cpu1_mem_info_msg->rxbuf_heap_size = CONFIG_CORE_RXBUF_SIZE;
-    return os_malloc(CONFIG_CORE_RXBUF_SIZE);
+    return cpu1_mem_info_msg->rxbuf_heap;
 }
 
 void *cpu1_skb_heap_get(uint32_t *size)

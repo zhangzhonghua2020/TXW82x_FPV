@@ -28,5 +28,8 @@ struct mipi_csi_debug {
 	uint8 debug_type0, debug_type1, debug_type2, debug_type3, debug_type4, debug_type5;
 };
 
+/* 返回当前自动识别到的 sensor id (未识别返回 0) */
+uint32_t mipi_csi_get_sensor_id(void);
+
 #endif
 

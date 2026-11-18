@@ -33,6 +33,12 @@ struct IpcWorkParam g_IpcParam;
 
 static uint8_t registered = 0;
 volatile uint8_t time_sync_flag = 0;
+/* 设备是否已成功上云(收到 STATUS_LOGON).
+ * 用于网络切换时通知 SDK( TcnIpChanged ), 例如 Wi-Fi 配网后插网线切到有线. */
+volatile uint8_t g_ipc_online = 0;
+/* 是否已进入 TciStart 启动流程(启动中/启动完成, 但还没上云).
+ * 启动期间有线就绪的 IP 变化通知要推迟到上云后再补发. */
+volatile uint8_t g_ipc_starting = 0;
 static uint8_t *md_jpg_out_data = NULL;
 static uint8_t *call_jpg_out_data = NULL;
 static uint8_t net_state = 0; //0:not ready; 1:ap started; 2: lan ok
@@ -240,16 +246,42 @@ int on_status(int status, const void *pData,  int len)
 	{
 		case STATUS_LOGON:
 			LogI("STATUS_LOGON\n");
+			g_ipc_online = 1;
+			g_ipc_starting = 0;
+			#if GMAC_EN
+			{
+				/* 启动期间有线已就绪但当时还没上云: 现在补发 IP 变化通知,
+				 * 让云端长连接立刻切到有线, 而不是一直挂在 WiFi 上 */
+				extern void sys_network_cloud_online(void);
+				sys_network_cloud_online();
+			}
+			#endif
 			if(!(g_IpcParam.flags & IPCP_F_BIND_TO_USER)) {
                 g_IpcParam.flags |= IPCP_F_BIND_TO_USER;
                 IpctSaveSetting(&g_IpcParam);
 			}
+            #if GMAC_EN
+            /* 有线配网: 用户没有走过 WiFi STA 配网, wifi_mode 仍是 AP;
+             * 现在设备已经通过有线上云(STATUS_LOGON), 关闭配网 AP 热点和 BLE 广播,
+             * 结束配网状态, 后续按正常在线设备运行. */
+            if (sys_cfgs.wifi_mode == WIFI_MODE_AP) {
+                extern void wifi_stop_ap(void);
+                wifi_stop_ap();
+                tg_ble_netcfg_stop();
+                _info("wired provision done: stop config AP/BLE\n");
+            }
+            #endif
+            
 			break;
 		case STATUS_LOGOFF:
 			LogI("STATUS_LOGOFF\n");
+			g_ipc_online = 0;
+			g_ipc_starting = 0;
 			break;
 		case STATUS_DELETED:
 			LogI("STATUS_DELETED\n");
+			g_ipc_online = 0;
+			g_ipc_starting = 0;
             _info("Reset setting and reboot....\n\n");
             IpctResetSetting(&g_IpcParam);
             ieee80211_iface_stop(WIFI_MODE_STA);
@@ -330,7 +362,6 @@ int set_wifi(int is_switching, const char *ssid, const char *key)
     if(is_switching){ //-- 这个是添加后修改wifi配置，要立即保存。添加设备时可以放到on_status(STATUS_LOGON) 再保存
         IpctSaveSetting(&g_IpcParam);
     }
-
     return 0;
 }
 static int tzoffset(const char *tzs)
@@ -427,7 +458,7 @@ int on_log(int action, char *path)
     case 0: _os_printf("start long log\n"); break;
     case 1: _os_printf("stop long log\n"); break;
     case 2: //if you have other file than /tmp/icam365.log, return its path
-            strcpy(path, "/tmp/my.log");
+            strcpy(path, "0:/REC/20261116/164242_E00_62.MP4");   /* 使用SD卡录像文件模拟日志文件 */
             _os_printf("return my private file: %s\n", path);
             break;
     }
@@ -1303,7 +1334,9 @@ void event_report_demo(void*arg)
                     uint32_t ms = now_ms - last_health_ms;
                     if (ms) {
                         uint32_t vpp_fps = (vpp_cnt - last_vpp_cnt) * 1000 / ms;
-                        if (vpp_fps < 18) {
+                        /* 注意: SC2331 夜间 AE 降帧时 VPP 约 16fps 属正常,
+                         * 因此阈值放到 8fps, 只告警"几乎不出帧"的异常情况 */
+                        if (vpp_fps < 8) {
                             if (++low_fps_cnt >= 3) {
                                 low_fps_cnt = 0;
                                 _os_printf("[health] camera input fps low: vpp=%u, check camera FPC/connector\r\n", vpp_fps);
@@ -1512,21 +1545,55 @@ int IpcStep1(void)
 	return 0;
 }
 
+static struct os_task config_wifi_hdl;
+
+void ConfigWifi(void*arg)
+{
+	_info("Config wifi ...\n");
+    TciConfigWifi(/*GWM_QRCODE|*/GWM_AP);
+	_info("Config wifi finished.........\n");    
+}
+
 void IpcStep2(void*arg)
 {
 	if(!registered) {
+        #if GMAC_EN
+        OS_TASK_INIT("config_wifi", &config_wifi_hdl, ConfigWifi, NULL, OS_TASK_PRIORITY_NORMAL, NULL, 2048);
+        #else
         //未注册，调用SDK配网，配网模式为热点配网，TciConfigWifi会阻塞，直到set_wifi函数返回
 		_info("Config wifi ...\n");
         TciConfigWifi(/*GWM_QRCODE|*/GWM_AP);
 		_info("Config wifi finished.........\n");
         //在set_wifi()里返回sta模式
+        #endif
     }
 
     /*
      * 正常工作模式
      */
+#if GMAC_EN
+    {
+        /* 有线优先: 网线在位时, 先最多等 3s 让 e0 拿到 DHCP 地址, 再启动云端.
+         * 否则云端会先建在 WiFi 上(TciStart 的 waitUntilNetworkReady 选 w0),
+         * 之后网线就绪再切换既慢、还可能出现云端连接不迁移的问题. */
+        extern uint8_t sys_network_eth_link_up(void);
+        extern uint8_t sys_eth_netif_ready_now(void);
+        extern void    sys_network_switch_to_eth(void);
+        if (sys_network_eth_link_up()) {
+            int i;
+            for (i = 0; i < 30; i++) {
+                if (sys_eth_netif_ready_now()) {
+                    break;
+                }
+                os_sleep_ms(100);
+            }
+            if (sys_eth_netif_ready_now()) {
+                sys_network_switch_to_eth();   /* 默认网口 e0 + net_state=2 */
+            }
+        }
+    }
+#endif
     while(net_state != E_NET_STA) os_sleep_ms(1000);
-
 	_info("TciStart......\n");
 
     unsigned cloud_cache_szie = 0; //置0则不开启云存储
@@ -1534,6 +1601,9 @@ void IpcStep2(void*arg)
     cloud_cache_szie = 150*1024;
 #elif defined(__TXW828__)
     cloud_cache_szie = 200*1024;
+#endif
+#if GMAC_EN
+    g_ipc_starting = 1;   /* 标记 SDK 启动中: 这期间有线就绪的通知推迟到上云后补发 */
 #endif
     int ret = TciStart(registered, cloud_cache_szie);
     if(ret) {
@@ -1551,3 +1621,5 @@ void IpcStep2(void*arg)
 	_info("Ipc Started end\n");
     ipc_inited = 1;
 }
+
+

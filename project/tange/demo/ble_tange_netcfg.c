@@ -256,4 +256,20 @@ void tg_ble_netcfg_event(uint32 event_id, uint32 data, uint32 priv)
     }
 }
 
+/* 主动关闭 BLE 配网: 有线配网成功时设备不会走 WiFi 连接事件, 需要显式关闭 */
+void tg_ble_netcfg_stop(void)
+{
+    if (!g_tg_ble_started) {
+        return;
+    }
+    os_printf(KERN_NOTICE "tg_ble: stop BLE netcfg\r\n");
+    ble_set_mode(0, 38);
+    ble_set_coexist_en(0, 0);
+    g_tg_ble_started = 0;
+}
+
 #endif /* BLE_SUPPORT */
+
+#if !BLE_SUPPORT
+void tg_ble_netcfg_stop(void) { }
+#endif

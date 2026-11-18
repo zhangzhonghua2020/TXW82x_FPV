@@ -9,5 +9,5 @@ rm -f Obj/common_common.o
 if grep -E -q "^[[:space:]]*#define[[:space:]]+CUSTOMER_ID[[:space:]]+3([[:space:]]|$)" project_config.h; then
       cp config_xt215.cfg config.cfg
 elif grep -E -q "^[[:space:]]*#define[[:space:]]+CUSTOMER_ID[[:space:]]+4([[:space:]]|$)" project_config.h; then
-      cp config828.cfg config.cfg
+      cp config_xt12a.cfg config.cfg
 fi

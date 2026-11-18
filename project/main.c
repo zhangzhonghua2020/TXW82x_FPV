@@ -187,6 +187,14 @@ static int32 sys_main_loop(struct os_work *work)
     sys_dhcpc_check();
 #endif
 
+#if GMAC_EN
+    {
+        /* 兜底: 有线就绪且已上云但默认网口不是 e0 时, 切到有线并通知 SDK */
+        extern void sys_network_default_check(void);
+        sys_network_default_check();
+    }
+#endif
+
     free_ipc_stack_buf();
 
     /*run again after 1000 ms.*/

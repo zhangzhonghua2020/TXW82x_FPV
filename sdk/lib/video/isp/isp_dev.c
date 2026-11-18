@@ -92,7 +92,7 @@ void hgisp_frame_done_handle(uint32 irq, uint32 irq_data, uint32 param1, uint32 
 }
 
 void hgisp_frame_slow_handle(uint32 irq, uint32 irq_data, uint32 param1, uint32 param2){
-	os_printf("%s %d\r\n",__func__,__LINE__);
+	/* 接口慢中断: 夜间 sensor 降帧(16fps)时属正常, 不在中断里打印, 避免刷屏 */
 }
 
 void hgisp_frame_fast_handle(uint32 irq, uint32 irq_data, uint32 param1, uint32 param2){

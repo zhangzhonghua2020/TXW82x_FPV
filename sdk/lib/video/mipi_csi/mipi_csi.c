@@ -30,6 +30,12 @@ uint8 u8Addrbytnum2, u8Databytnum2;
 
 _Sensor_Ident_ *devSensorInit2 = NULL;
 
+/* 返回当前自动识别到的 sensor id (未识别返回 0), 供上层按 sensor 型号做差异化配置 */
+uint32_t mipi_csi_get_sensor_id(void)
+{
+    return devSensorInit2 ? (uint32_t)devSensorInit2->id : 0;
+}
+
 
 #define RESET_HIGH()          \
     {                         \
@@ -117,6 +123,10 @@ static const _Sensor_Ident_ *devSensorInitTable[] = {
 
 #if DEV_SENSOR_SC1346
     &sc1346_init,
+#endif
+
+#if DEV_SENSOR_SC2331
+    &sc2331_init,
 #endif
 
 #if DEV_SENSOR_XC7016_H63
@@ -275,6 +285,10 @@ static const _Sensor_Adpt_ *devSensorOPTable[] = {
 
 #if DEV_SENSOR_SC1346
     &sc1346_cmd,
+#endif
+
+#if DEV_SENSOR_SC2331
+    &sc2331_cmd,
 #endif
 
 #if DEV_SENSOR_XC7016_H63

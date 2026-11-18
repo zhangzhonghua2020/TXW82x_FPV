@@ -490,6 +490,16 @@ void        hardware_init(uint8_t vcam)
     }
 
 #endif
+#if 0
+    /* SC2331 白天25fps/夜晚16fps 的切换已放在 sensor 驱动的 SC2331_ae_adjust 里
+     * (按曝光/增益判定后改写 VTS), 这里不再打开 ISP AE 的降帧, 避免两套机制互相干扰. */
+    if (mipi_csi_get_sensor_id() == 0x5c) {
+        struct isp_device *isp_dev = (struct isp_device *)dev_get(HG_ISP_DEVID);
+        if (isp_dev) {
+            isp_ae_reduce_fps(isp_dev, 1, SENSOR_TYPE_MASTER);
+        }
+    }
+#endif
 #if LCD_EN
 
     uint16_t osd_w, osd_h;

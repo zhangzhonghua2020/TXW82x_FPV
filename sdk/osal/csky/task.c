@@ -103,10 +103,25 @@ int32 os_task_set_priority(os_task_t *task, uint32 pri)
     return _os_task_set_priority(task, pri);
 }
 
+/* 有线网口 GMAC 的接收任务栈: 闭源 libcore (emac_hg_gmac_eva_v2.o) 里写死
+ * 512B (os_task_set_stack(task, NULL, 512)), 而收包回调链 (netdev input ->
+ * lwip -> 上层回调) 很深, 接上网线收包后容易 stack overflow 并触发复位.
+ * 这里在注册栈的时候按任务名把栈放大; 仅当调用方没有提供静态栈(stack==NULL,
+ * 由内核从堆分配) 时才放大, 避免覆盖外部传入的小缓冲区. */
+#ifndef GMAC_RX_TASK_STACK_SIZE
+#define GMAC_RX_TASK_STACK_SIZE 2048
+#endif
+
 int32 os_task_set_stack(os_task_t *task, void *stack, int32 stack_size)
 {
     //ASSERT(task);
     //ASSERT(!task->hdl);
+    if (task && task->name && (stack == NULL) &&
+        (os_strcmp(task->name, "GMAC rx") == 0) &&
+        (stack_size < GMAC_RX_TASK_STACK_SIZE)) {
+        os_printf("GMAC rx: stack %d -> %d\r\n", (int)stack_size, (int)GMAC_RX_TASK_STACK_SIZE);
+        stack_size = GMAC_RX_TASK_STACK_SIZE;
+    }
     task->stack = stack;
     task->stack_size = stack_size;
     return RET_OK;

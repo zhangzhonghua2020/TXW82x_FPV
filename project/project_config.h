@@ -1,7 +1,7 @@
 #ifndef __SDK_PROJECT_CONFIG_H__
 #define __SDK_PROJECT_CONFIG_H__
 
-#define CUSTOMER_ID 3
+#define CUSTOMER_ID 4
 
 /*
  * CUSTOMER_ID :
@@ -645,7 +645,8 @@ INPUT_MODE:
 
 #elif (CUSTOMER_ID == 4)
 #define __TXW828__ 1
-
+#define GMAC_EN    1      //带有线网口的设备
+#define TXW82X 1
 /*****************************************************************************
  * 1080P摄像头(帧率主要看摄像头配置表,SDK默认2053 25帧)
  * 主码流(H264):1920x1080 @ 25fps
@@ -847,6 +848,7 @@ MJPG(1路):  MJPG:  10-30(mjpg节点)*16K = 160K-480K  (不同分辨率以及质
 #define DEV_SENSOR_SC1346               1
 #define DEV_SENSOR_GC1084               1
 #define DEV_SENSOR_GC2053               1
+#define DEV_SENSOR_SC2331               1
 
 
 

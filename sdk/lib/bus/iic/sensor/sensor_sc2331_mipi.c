@@ -34,11 +34,13 @@ SENSOR_INIT_SECTION const unsigned char sc2331InitTable[CMOS_INIT_LEN]=
     0x32, 0x0c, 0x08,
     0x32, 0x0d, 0x98,
 
-    // 0x32, 0x0e, 0x04,
+    // 白天 25fps: VTS = 0x05C0 = 1472 行 (行时间 27us -> 39.7ms)
+    // 夜晚 16fps: VTS = 0x08B8 = 2232 行 (由 AE 判断暗光后动态切换, 输出约8fps)
+    // 0x32, 0x0e, 0x04,   // 30fps: 0x04CB = 1227
     // 0x32, 0x0f, 0xcb,
 
-    0x32, 0x0e, 0x0b,
-    0x32, 0x0f, 0x81,
+    0x32, 0x0e, 0x05,
+    0x32, 0x0f, 0xc0,
 
     0x32, 0x10, 0x00,
     0x32, 0x11, 0x00,
@@ -377,13 +379,13 @@ const _Sensor_LSC          sc2331_lsc_init = {
 
 const _Sensor_AE sc2331_ae_init = 
 {
-    .curr_fps              = (uint32)(12.5*256),
-    .max_frame_length      = 2945,
+    .curr_fps              = (uint32)(25.0*256),   // 白天 25fps (VPP 25 -> 输出约12.5fps)
+    .max_frame_length      = 1472,                 // 曝光上限对应白天帧长, 避免夜间曝光把帧拉长
     .min_frame_vb          = 13,
     .max_analog_gain       = 126<<8,
     .min_analog_gain       = 1<<8,
     .default_exposure_line = 1125,
-    .max_exposure_line     = 2932,
+    .max_exposure_line     = 1459,                 // 1472 - 13
     .min_exposure_line     = 10,
     .row_time_us           = 27,
     .expo_frame_interval   = 2,
@@ -515,6 +517,9 @@ const _Sensor_YGAMMA sc2331_ygamma_tbl[NUM_CURVES] = {
 		0x3C3EFFBA, 0x3CCF1FC3, 0x3D5F43CC, 0x3DDF67D5, 0x3E6F8BDD, 0x3EFFABE6, 0x3F7FCFEF, 0x3FFFEFF7, }}
 };
 
+/* 当前帧长(VTS), 初值为初始化表里的白天 25fps 值 */
+static uint16_t sc2331_cur_vts = 1472;
+
 void SC2331_ae_adjust(struct isp_exposure_opt *p_cfg)
 {
     uint8_t  i;
@@ -540,6 +545,50 @@ void SC2331_ae_adjust(struct isp_exposure_opt *p_cfg)
 	fine_val = (((p_cfg->analog_gain >> (ana_idx + dig_gain)) - 256) >> 3) << 2;
 
     i = 0;
+
+    /* 低照度帧率控制 (客户需求: 白天输出约12fps / 夜晚输出约8fps):
+     * 输出帧率 = sensor帧率 / 2 (主/子码流交替编码).
+     * 白天 25fps -> 输出约12.5fps; 夜晚切 16fps -> 输出约8fps.
+     * 判定: 曝光接近上限且模拟增益 >= 8x 视为夜晚(连续50帧确认);
+     *       曝光降到上限的 2/3 以下视为白天(连续50帧确认).
+     * 只改 VTS, 曝光上限仍为白天帧长, 不会把单帧长度拉长. */
+    {
+        static uint8_t  fps_mode = 0;      /* 0: 白天25fps, 1: 夜晚16fps */
+        static uint16_t dark_cnt = 0, light_cnt = 0;
+        uint16_t        vts_target;
+
+        if (exposure_line >= (1459 - 32) && p_cfg->analog_gain >= (8u << 8)) {
+            if (dark_cnt < 1000) dark_cnt++;
+            light_cnt = 0;
+        } else if (exposure_line <= (1459 * 2 / 3)) {
+            if (light_cnt < 1000) light_cnt++;
+            dark_cnt = 0;
+        }
+
+        if (!fps_mode && dark_cnt >= 50) {
+            fps_mode = 1; dark_cnt = 0;
+        } else if (fps_mode && light_cnt >= 50) {
+            fps_mode = 0; light_cnt = 0;
+        }
+
+        vts_target = fps_mode ? 2232 : 1472;   /* 2232: 16fps, 1472: 25fps */
+        if (p_cfg->chg_fps_flag) {             /* 兼容 ISP AE 自身的降帧请求 */
+            vts_target = p_cfg->frame_length;
+        }
+
+        if (vts_target != sc2331_cur_vts) {
+            sc2331_cur_vts = vts_target;
+            addr[i++] = 0x32;
+            addr[i++] = 0x0e;
+            addr[i++] = (uint8_t)(vts_target >> 8);
+            addr[i++] = 0x32;
+            addr[i++] = 0x0f;
+            addr[i++] = (uint8_t)(vts_target & 0xff);
+            os_printf(KERN_INFO "sc2331: fps switch, vts=%d (~%d fps)\r\n",
+                      vts_target, (int)(1000000 / (vts_target * 27)));
+        }
+    }
+
     addr[i++] = 0x3e;
     addr[i++] = 0x02;
     addr[i++] = (exposure_line << 4) & 0xf0;
@@ -644,6 +693,10 @@ SENSOR_OP_SECTION const _Sensor_Adpt_ sc2331_cmd=
 	.mclk = 9000000,
 	.p_fun_adapt = {NULL,NULL,NULL},
     .sensor_isp = (_Sensor_ISP_Init *)&sc2331_isp_init,
+    /* 初始化后帧长回读校验(白天25fps): VTS 寄存器 0x320e/0x320f = 0x05C0.
+     * 接触不良导致寄存器写失败时 sensor 会跑默认帧率, 由 mipi_csi 重写并校验. */
+    .frame_len_reg = 0x320e,
+    .frame_len_val = 0x05c0,
 };
 
 const _Sensor_Ident_ sc2331_init=

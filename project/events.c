@@ -29,6 +29,11 @@ extern int32 sys_wifi_event_hdl_walkietalkie(uint8 ifidx, uint16 evt, uint32 par
 extern void sys_event_hdl_wifi_pair(uint32 event_id, uint32 data, uint32 priv);
 extern void sys_event_hdl_walkie_talkie(uint32 event_id, uint32 data, uint32 priv);
 extern void SetNetworkState(int state/*0:not ready; 1:ap started; 2: lan ok*/);
+#if GMAC_EN
+extern uint8_t sys_eth_netif_ready(void);
+extern void    sys_network_eth_link_changed(uint8_t up);
+extern void    sys_network_switch_to_eth(void);
+#endif
 //更新 sys_status 信息
 static void sys_event_hdl_dhcp(uint32 event_id, uint32 data, uint32 priv)
 {
@@ -48,7 +53,22 @@ static void sys_event_hdl_dhcp(uint32 event_id, uint32 data, uint32 priv)
             break;
 
         case SYS_EVENT(SYS_EVENT_NETWORK, SYSEVT_LWIP_DHCPC_DONE): {
-            struct netif *nif = netif_find("w0");
+            struct netif *nif = (struct netif *)data;
+
+#if GMAC_EN
+            /* 有线口拿到地址: 有线优先做默认网口.
+             * AP 配网模式下同样处理 —— 用户走"有线配网"(B方案)时, 设备通过有线
+             * 上云, IpcStep2 需要继续往下跑(TciStart); APP 绑定设备后 SDK 回调
+             * STATUS_LOGON, 由 demo.c 的 on_status 退出配网(关 AP/BLE). */
+            if (nif && nif == netif_find("e0")) {
+                /* 切默认网口到有线; 已上云时通知 SDK 更新长连接(见 network.c) */
+                sys_network_switch_to_eth();
+                os_printf(KERN_NOTICE"eth dhcp done, ip:"IPSTR", gw:"IPSTR"\r\n",
+                          IP2STR_N(nif->ip_addr.addr), IP2STR_N(nif->gw.addr));
+                break;
+            }
+#endif
+            nif = netif_find("w0");
             sys_status.dhcpc_done = 1;
             sys_status.dhcpc_result.ipaddr  = nif->ip_addr.addr;
             sys_status.dhcpc_result.netmask = nif->netmask.addr;
@@ -70,8 +90,24 @@ static void sys_event_hdl_dhcp(uint32 event_id, uint32 data, uint32 priv)
             }
 
             SetNetworkState(2);
+#if GMAC_EN
+            /* 有线已就绪时保持有线为默认网口, 否则用 Wi-Fi */
+            if (!sys_eth_netif_ready()) {
+                lwip_netif_set_default2("w0");
+            }
+#endif
         }
         break;
+
+#if GMAC_EN
+        case SYS_EVENT(SYS_EVENT_NETWORK, SYSEVT_GMAC_LINK_UP):
+            sys_network_eth_link_changed(1);
+            break;
+
+        case SYS_EVENT(SYS_EVENT_NETWORK, SYSEVT_GMAC_LINK_DOWN):
+            sys_network_eth_link_changed(0);
+            break;
+#endif
     }
 }
 

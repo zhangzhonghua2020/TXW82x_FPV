@@ -10,6 +10,7 @@
 #include "hal/spi_nor.h"
 
 #include "lib/ota/fw.h"
+#include "storage_partition.h"
 #include "lib/rpc/cpurpc.h"
 
 #include "dev/uart/hguart_v2.h"
@@ -59,7 +60,11 @@
 #include "dev/xspi/hg_xspi_psram.h"
 #include "lib/net/ethphy/eth_mdio_bus.h"
 #include "lib/net/ethphy/eth_phy.h"
+#if GMAC_EN
+#include "lib/net/ethphy/phy/rtl8201f.h"
+#else
 #include "lib/net/ethphy/phy/ip101g.h"
+#endif
 #include "dev/emac/hg_gmac_eva_v2.h"
 
 
@@ -434,7 +439,11 @@ struct ethernet_mdio_bus mdio_bus0;
 
 struct ethernet_phy_device ethernet_phy0 = {
     .addr = 0x01,
+#if GMAC_EN
+    .drv  = &rtl8201f_driver,
+#else
     .drv  = &ip101g_driver,
+#endif
 };
 
 struct hg_gmac_eva_v2 gmac = {
@@ -491,8 +500,8 @@ void device_init(void)
     sysctrl_cpu1_clk_en();
     cpu_splock_init(CPU0_SPLCK_BASE, CPU_SPINLOCK_IRQn);
 #endif
-    uart_open((struct uart_device *)&uart0, 921600); //for CPU0
-    uart_open((struct uart_device *)&uart1, 921600); //for CPU1
+    uart_open((struct uart_device *)&uart0, 115200); //for CPU0
+    uart_open((struct uart_device *)&uart1, 115200); //for CPU1
 
 #if USB_EN
 #if USB_HOST_EN
@@ -720,6 +729,14 @@ int32 ota_fwinfo_get(struct ota_fwinfo *pinfo)
     pinfo->flash0 = &flash0;
     pinfo->flash1 = &flash0;
     pinfo->addr0  = 0 + loader_bytes;
-    pinfo->addr1  = (flash0.size / 2) + loader_bytes;
+#if defined(OTA_DUAL_BANK)
+    /* 4M 双备份: 默认公式 flash_size/4=0x100000(1MB) 装不下 ~1.67MB 固件。
+     * 双 bank 各 1920K, bank1 基址取 storage_partition.h 的 0x1E0000, 与分区表一致。
+     * 注意: 固件写入起点= base+loader_bytes, 若固件长度顶满 PART_FIRMWARE_SIZE 会
+     * 越界 loader_bytes 字节侵入 alarm_rw; 实测 loader_bytes 后如需收紧, 调 OTA 大小守卫。 */
+    pinfo->addr1  = PART_FIRMWARE_BANK1_ADDR + loader_bytes;
+#else
+    pinfo->addr1  = (flash0.size / 4) + loader_bytes;
+#endif
     return 0;
 }
