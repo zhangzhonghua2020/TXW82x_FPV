@@ -1,14 +1,57 @@
+### v1.369.12
+    Repair：
+	WsCltCreateEx 建链流程的内存问题：
+	    握手请求发送失败时 _UpgradeToWs 不会初始化 resp，WsCltCreateEx 仍会
+	    HttpCleanResponse(&resp)，等于释放未初始化的栈指针；resp 改为 = {0}
+	    重定向(3xx)递归成功后外层连接已不再使用却没有关闭，每重定向一次泄漏
+	    一个 socket(wss 还会泄漏 MBedTlsSession)；改为 3xx 分支无条件关闭，
+	    并用已有的 WS_MAX_REDIRECTS 限制递归深度，避免重定向环无限递归
+	    AllocWsconn 未检查 Mx_malloc 返回值，OOM 时空指针解引用；rbuff 申请
+	    失败还会泄漏 WSCONN
+	    WsConnClean 释放 rbuff 后未置空，重复调用会 double free
+	SSL/HTTP 错误路径：
+	    TLS 握手失败时 socket 未关闭，每次失败泄漏一个 fd
+	    _HttpRecvResponseWithCB 的读缓冲 buf 分配未判空，失败早于 memset 时
+	    还会让调用方释放未初始化的 resp
+	    httpRespDataCb_toMem 的 content/extra_data 分配未判空，realloc 失败
+	    直接覆盖原指针导致泄漏
+	    _HttpConnOpen 代理分支对尚未赋值的 conn->tconn.sock 调用 setnblk
+
+### v1.369.11
+    开放主动上报日志接口
+	multipart 上报中的文件分段(PARTTYPE_FILE)发送路径此前被 __NO_FS__ 编译掉，
+	    RTOS 平台只能整包 chunked 发送；改为 __NO_FS__ 或 SA_HAS_FILE_API
+	    平台均启用，主动上报日志文件时走按文件分段发送
+
+### v1.369.10
+    支持有线添加设备
+	wifi 与有线并存时，未配网启动(TciStart)先调用 TciStopConfigWifi(GWM_AP)
+	    停止 WiFi AP 配网，改走有线配网
+    RELEASE 构建增加 -g2，去掉 -g3 的宏调试信息以减小库体积
+
+### v1.369.9
+    更新webrtc库版本至v1.5.29
+    Repair：
+	文件日志上传失效：有文件系统的RTOS平台(txw82x/bk7258)上"按文件上传"的代码被
+	    __NO_FS__ 编译掉，上传退化为 chunked PUT，云端返回 400；
+	    新增 SA_HAS_FILE_API 启用该路径
+	SD卡读(sd_multiple_read)的目标缓冲未16字节对齐时会在尾部多写，踩坏相邻
+	    TLSF 堆块，日志上传必现 "free list cannot have a null entry"；
+	    读缓冲改为 64 字节对齐并预留 512 字节余量
+	补空句柄/负长度/HTTP头超长保护，url 与 tgt_path 改用 snprintf 防截断
+	TLSF: 恢复 adjust_request_size 的 block_size_max 上限判断
+
 ### v1.369.8
     修改SDK版本号打印接口
     更新webrtc库，修复引用泰芯头文件路径错误问题
     优化云存储上传
     Repair：
-	    定时同步UTC时间异常
+	定时同步UTC时间异常
 		
 ### v1.369.7
     适配泰芯新版低功耗SDK，增加txw82x_lp平台
     适配泰芯低功耗setsockopt设置及获取发送/接收超时接口
-
+	
 ### v1.369.6
     优化chunked云存储AES加密流程，减少内存开销
     调整TXW826的TLSF内存池大小
