@@ -2,7 +2,6 @@
 #define __plat_txw82x_h__
 
 #include "basedef.h"
-
 /* 线程/Event 使用了81x一样的封装 */
 
 #ifdef __TXW82X__
@@ -23,7 +22,7 @@
 #define SEEK_END 2
 int SA_fseek(SA_FILE *fp, long offset, int whence);
 #define SA_rewind(fp)                       (void)osal_fseek(fp, 0)
-#define SA_ftell(fp)                        osal_ftell(fp)
+#define SA_ftell(fp)                        osal_ftell(fp) 
 #define SA_feof(fp)                         (osal_ftell(fp) >= osal_fsize(fp))
 #define SA_remove(path)                     osal_unlink(path)
 #define SA_rmdir(path)                      osal_unlink_dir(path, 0)
@@ -34,6 +33,13 @@ int SA_fprintf(SA_FILE *fp, const char *fmt, ...);
 #define SA_fsync(fp)                        osal_fsync(fp)
 #define SA_mkdir(path)                      osal_fmkdir(path)
 long SA_GetFileLength(const char *path);
+
+int SA_FileExisted(const char *path);
+
+/* 本平台有文件系统(osal_fopen/fseek/ftell 等均可用), 但 platforms.h 统一
+ * 定义了 __NO_FS__。定义此宏让 httpclt/obj_storage 里"按文件上传"的代码
+ * 参与编译, 否则上传会退化成 chunked PUT(服务端已不支持, 返回 400)。 */
+#define SA_HAS_FILE_API 1
 
 typedef void * SA_DIRSCAN;
 typedef void * SA_DENTRY;
@@ -60,7 +66,7 @@ typedef void * SA_DENTRY;
 #endif //fs
 
 //#include "osal/csky/typesdef.h"
-#if 0
+#if 1
 #ifndef __CSKY__
 #define __CSKY__
 #endif
@@ -70,10 +76,21 @@ typedef void * SA_DENTRY;
 #include "osal/semaphore.h"
 #include "osal/time.h"
 #include "osal/sleep.h"
+#include "csi_kernel.h"
+//#include "tlsf.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+
+//#define MEMORY_TRACE
+
+
+extern void set_errno(int err);
+extern int get_errno(void);
+
+//#define errno  get_errno()
 
 #define __need_SA_platInit__
 void SA_platInit();
@@ -90,15 +107,15 @@ typedef struct os_mutex SA_MUTEX;
 #define SA_MutexUninit(x) os_mutex_del(&x)
 #define SA_MutexLock(x) os_mutex_lock(&x, SA_INFINITE/*timeout in ms*/)
 #define SA_MutexUnlock(x) os_mutex_unlock(&x)
-//#define SA_MutexTryLock(x) os_mutex_lock(&x, 0/*timeout in ms*/)
+#define SA_MutexTryLock(x) os_mutex_lock(&x, 0/*timeout in ms*/)
 
 /*
  * Sem
  */
 typedef struct os_semaphore SA_SEM;
-#define SA_SemInit(x, init_val) os_sema_init(&x, init_val)
+#define SA_SemInit(x, max_val, init_val) os_sema_init(&x, init_val)
 #define SA_SemUninit(x) os_sema_del(&x)
-#define SA_SemWait(x) os_sema_down(&x, SA_INFINITE/*timeout in ms*/)
+#define SA_SemWait(x) (os_sema_down(&x, SA_INFINITE)!=1)
 #define SA_SemPost(x) os_sema_up(&x)
 
 /*
@@ -131,7 +148,7 @@ typedef sem_t SA_EVENT;
 
 #define SA_EventInit(e)		sem_init(&e, 0, 0)
 #define SA_EventUninit(e)	sem_destroy(&e)
-#define SA_EventSet(e)		sem_post(&e)
+#define SA_EventSet(e)		sem_post(&e) 
 #define SA_EventWait(e)		sem_wait(&e)
 SA_BOOL __txw81x_EventWaitTimed(SA_EVENT *e, DWORD ms);
 #define SA_EventWaitTimed(e, ms) __txw81x_EventWaitTimed(&e, ms)
@@ -151,26 +168,34 @@ struct txwTask;
 typedef struct txwTask *  SA_HTHREAD;
 #define SA_HTHREAD_NULL		NULL
 #define SA_HTHREAD_IS_VALID(h) (h)
-#define SA_HTHREAD_CLEAR(h) h = NULL
+#define SA_HTHREAD_CLEAR(h) h = NULL 
 #define SA_THREAD_RETTYPE	void
 #define SA_THREAD_RETVALUE(r)
 typedef SA_THREAD_RETTYPE (*SA_ThreadRoutine)(void*);
 
-#define DECL_THREAD(func, param) void *func(void *param)
-#define RET_THREAD(v) return (void*)v
+#define DECL_THREAD(func, param) void func(void *param)
+#define RET_THREAD(v) return 
 
 SA_HTHREAD txw81x_ThreadCreateWithStackSize(SA_ThreadRoutine routine, void *arg, int stack_size, const char *name);
 /** SA_BOOL SA_ThreadCreateWithStackSize(SA_HTHREAD handle, SA_ThreadRoutine routine, void *arg, ...) */
 #define SA_ThreadCreateWithStackSize(handle, routine, arg, stack_size, name) (handle = txw81x_ThreadCreateWithStackSize(routine, arg, stack_size, name))
-#define SA_ThreadCreate(handle, routine, arg, name) (handle = txw81x_ThreadCreateWithStackSize(routine, arg, 0, name))
-#define SA_SET_CURRENT_THREAD_NAME(name)
+#define SA_ThreadCreate(handle, routine, arg, name) (handle = txw81x_ThreadCreateWithStackSize(routine, arg, 4096, name))
 
-SA_HTHREAD SA_ThreadGetCurrentHandle();
+/* 创建不可 join 的线程：任务退出后由平台 reaper 异步释放 PSRAM 栈和 txwTask；
+ * 调用方不得再调用 SA_ThreadWaitUntilTerminate()/SA_ThreadCloseHandle()。
+ * 适用于 rtc_thread 这类异步销毁、无人 join 的线程。 */
+SA_HTHREAD txw81x_ThreadCreateDetachedWithStackSize(SA_ThreadRoutine routine, void *arg, int stack_size, const char *name);
+#define SA_ThreadCreateDetachedWithStackSize(handle, routine, arg, stack_size, name) (handle = txw81x_ThreadCreateDetachedWithStackSize(routine, arg, stack_size, name))
+#define SA_THREAD_DETACHED_CREATE_SUPPORTED 1
+#define SA_SET_CURRENT_THREAD_NAME(name)
 void SA_ThreadCloseHandle(SA_HTHREAD hThread);
+SA_HTHREAD SA_ThreadGetCurrentHandle();
+/* 仅用于可 join 线程（SA_ThreadCreateWithStackSize / SA_ThreadCreate 创建） */
 void SA_ThreadWaitUntilTerminate(SA_HTHREAD);
 
 int SA_ThreadSuspend(SA_HTHREAD h);
 int SA_ThreadResume(SA_HTHREAD h);
+
 
 #if 0
 
@@ -219,6 +244,8 @@ uint32_t SA_GetTickCount();
 #define SA_srand(x) srand(x)
 #define SA_rand() rand()
 
+#define _ASSERT(x) assert(x)
+
 #ifdef __cplusplus
 }
 #endif
@@ -226,3 +253,4 @@ uint32_t SA_GetTickCount();
 #endif
 
 #endif
+
